@@ -28,7 +28,8 @@ on:
         default: ""
 
 concurrency:
-  group: trains
+  # le tableau des départs ne doit pas attendre la fin de la surveillance en cours
+  group: trains-${{ inputs.departs != '' && inputs.departs != null && 'tableau' || 'surveillance' }}
   cancel-in-progress: false
 
 jobs:
