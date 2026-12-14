@@ -617,6 +617,50 @@ def boucle(intervalle_s=120, duree_max_min=170):
         _t.sleep(intervalle_s)
 
 
+# ---------- tableau depuis le seul temps réel (si les horaires du jour manquent) ----------
+UIC = {"Orry-la-Ville": "87276279", "Creil": "87276006", "Compiègne": "87276691"}
+
+
+def tableau_temps_reel(spec, now):
+    from google.transit import gtfs_realtime_pb2
+    de, vers = spec.split(">", 1)
+    de = de.strip()
+    vers = [v.strip() for v in vers.split(",") if v.strip()]
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.ParseFromString(telecharger(RT_TRIPS_URL, timeout=60))
+    lignes = []
+    for ent in feed.entity:
+        if not ent.HasField("trip_update"):
+            continue
+        tu = ent.trip_update
+        stus = list(tu.stop_time_update)
+        io_ = next((i for i, x in enumerate(stus) if UIC[de] in x.stop_id), None)
+        if io_ is None:
+            continue
+        suite = [(v, x) for x in stus[io_ + 1:] for v in vers if UIC[v] in x.stop_id]
+        if not suite:
+            continue
+        so = stus[io_]
+        ev = so.departure if so.HasField("departure") else so.arrival
+        if not ev.time:
+            continue
+        dep = datetime.fromtimestamp(ev.time, TZ)
+        retard = round(ev.delay / 60) if ev.HasField("delay") else 0
+        annule = tu.trip.schedule_relationship == gtfs_realtime_pb2.TripDescriptor.CANCELED
+        num = tu.trip.trip_id.split("OCESN")[-1][:6] if "OCESN" in tu.trip.trip_id else tu.trip.trip_id[:20]
+        arr = []
+        for v, x in suite:
+            e2 = x.arrival if x.HasField("arrival") else x.departure
+            if e2.time:
+                arr.append(f"{v} {datetime.fromtimestamp(e2.time, TZ).strftime('%H:%M')}")
+        etat = "❌ supprimé" if annule else (f"⚠️ +{retard} min" if retard >= 1 else "✅")
+        lignes.append((dep, f"{dep.strftime('%H:%M')} (réel) train {num} — {etat} — arrivée " + ", ".join(arr)))
+    lignes.sort()
+    print(f"Temps réel – départs de {de} vers {', '.join(vers)} ({len(lignes)} trains dans l'heure) :")
+    for _, l in lignes:
+        print(l)
+
+
 # ---------- tableau des départs (à la demande) ----------
 def tableau_departs(spec, now):
     """spec = "Compiègne>Creil,Orry-la-Ville" : départs du jour de la 1re gare desservant les suivantes."""
@@ -785,7 +829,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if os.environ.get("DEPARTS"):
+        if os.environ.get("DEPARTS", "").startswith("RT:"):
+            for sp in os.environ["DEPARTS"][3:].split(";"):
+                tableau_temps_reel(sp, datetime.now(TZ))
+        elif os.environ.get("DEPARTS"):
             tableau_departs(os.environ["DEPARTS"], datetime.now(TZ))
         elif os.environ.get("BOUCLE") == "1":
             boucle()
