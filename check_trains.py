@@ -253,7 +253,8 @@ def construire_plan(jour, zip_bytes):
 
 def obtenir_plan(jour, state):
     if state.get("plan", {}).get("jour") == jour.isoformat() and \
-            state["plan"].get("config") == TRAJETS and state["plan"].get("version") == 3:
+            state["plan"].get("config") == TRAJETS and state["plan"].get("version") == 3 \
+            and state["plan"].get("trains"):  # plan vide = on retélécharge
         return state["plan"]["etapes"], state["plan"]["trains"]
     print("Téléchargement des horaires SNCF du jour…")
     etapes, trains = construire_plan(jour, telecharger(GTFS_URL, timeout=300))
