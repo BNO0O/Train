@@ -169,9 +169,22 @@ def construire_plan(jour, zip_bytes):
                 (services.add if c["exception_type"] == "1" else services.discard)(c["service_id"])
 
     trips = {}
+    nb_trips_total = 0
     for t in lire_csv(z, "trips.txt"):
+        nb_trips_total += 1
         if t["service_id"] in services:
             trips[t["trip_id"]] = t
+    print(f"Diagnostic : fichiers {sorted(noms_fichiers)} ; {len(services)} services le {ymd} ; "
+          f"{len(trips)}/{nb_trips_total} trains ; gares {[(r, list(ids)[:3]) for r, ids in gares.items()]}")
+    if not services:
+        dates = set()
+        if "calendar_dates.txt" in noms_fichiers:
+            for c in lire_csv(z, "calendar_dates.txt"):
+                dates.add(c["date"])
+        if "calendar.txt" in noms_fichiers:
+            for c in lire_csv(z, "calendar.txt"):
+                dates.add(c["start_date"]); dates.add(c["end_date"])
+        print(f"Diagnostic : dates présentes de {min(dates) if dates else '?'} à {max(dates) if dates else '?'}")
 
     # 3) passages aux gares qui nous intéressent
     tous_ids = {sid for ids in gares.values() for sid in ids}
@@ -234,7 +247,7 @@ def construire_plan(jour, zip_bytes):
             trains[trip_id] = {"numero": t.get("trip_headsign") or t.get("trip_short_name") or "",
                                "arrets": arrets,
                                "terminus": court(noms_arrets.get(terminus.get(trip_id, (0, ""))[1], ""))}
-    print(f"{len(trains)} trains du jour desservent ces gares")
+    print(f"{len(trains)} trains du jour desservent ces gares ({len(passages)} avec au moins un passage)")
     return plan, trains
 
 
