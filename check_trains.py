@@ -176,6 +176,22 @@ def construire_plan(jour, zip_bytes):
             trips[t["trip_id"]] = t
     print(f"Diagnostic : fichiers {sorted(noms_fichiers)} ; {len(services)} services le {ymd} ; "
           f"{len(trips)}/{nb_trips_total} trains ; gares {[(r, list(ids)[:3]) for r, ids in gares.items()]}")
+    if len(trips) == 0:
+        cd = list(lire_csv(z, "calendar_dates.txt")) if "calendar_dates.txt" in noms_fichiers else []
+        print("Diagnostic CD : " + json.dumps({
+            "lignes": len(cd), "entetes": list(cd[0].keys()) if cd else [],
+            "exemples": cd[:3], "aujourdhui": [c for c in cd if c.get("date") == ymd][:5],
+            "dates_min_max": [min(c["date"] for c in cd), max(c["date"] for c in cd)] if cd else [],
+            "services_cd": len({c["service_id"] for c in cd}),
+        }, ensure_ascii=False))
+        tr = []
+        for t in lire_csv(z, "trips.txt"):
+            tr.append(t)
+            if len(tr) >= 3:
+                break
+        print("Diagnostic trips : " + json.dumps(tr, ensure_ascii=False))
+        with z.open("feed_info.txt") as f:
+            print("Diagnostic feed_info : " + f.read(400).decode("utf-8", "replace"))
     if not services:
         dates = set()
         if "calendar_dates.txt" in noms_fichiers:
