@@ -176,22 +176,6 @@ def construire_plan(jour, zip_bytes):
             trips[t["trip_id"]] = t
     print(f"Diagnostic : fichiers {sorted(noms_fichiers)} ; {len(services)} services le {ymd} ; "
           f"{len(trips)}/{nb_trips_total} trains ; gares {[(r, list(ids)[:3]) for r, ids in gares.items()]}")
-    if len(trips) == 0:
-        cd = list(lire_csv(z, "calendar_dates.txt")) if "calendar_dates.txt" in noms_fichiers else []
-        print("Diagnostic CD : " + json.dumps({
-            "lignes": len(cd), "entetes": list(cd[0].keys()) if cd else [],
-            "exemples": cd[:3], "aujourdhui": [c for c in cd if c.get("date") == ymd][:5],
-            "dates_min_max": [min(c["date"] for c in cd), max(c["date"] for c in cd)] if cd else [],
-            "services_cd": len({c["service_id"] for c in cd}),
-        }, ensure_ascii=False))
-        tr = []
-        for t in lire_csv(z, "trips.txt"):
-            tr.append(t)
-            if len(tr) >= 3:
-                break
-        print("Diagnostic trips : " + json.dumps(tr, ensure_ascii=False))
-        with z.open("feed_info.txt") as f:
-            print("Diagnostic feed_info : " + f.read(400).decode("utf-8", "replace"))
     if not services:
         dates = set()
         if "calendar_dates.txt" in noms_fichiers:
@@ -270,12 +254,14 @@ def construire_plan(jour, zip_bytes):
 def obtenir_plan(jour, state):
     if state.get("plan", {}).get("jour") == jour.isoformat() and \
             state["plan"].get("config") == TRAJETS and state["plan"].get("version") == 3 \
-            and state["plan"].get("trains"):  # plan vide = on retélécharge
+            and (state["plan"].get("trains") or  # plan vide : on retélécharge au plus une fois par heure
+                 datetime.now(TZ) - datetime.fromisoformat(state["plan"].get("telecharge", "2000-01-01T00:00:00+00:00"))
+                 < timedelta(hours=1)):
         return state["plan"]["etapes"], state["plan"]["trains"]
     print("Téléchargement des horaires SNCF du jour…")
     etapes, trains = construire_plan(jour, telecharger(GTFS_URL, timeout=300))
     state["plan"] = {"jour": jour.isoformat(), "config": TRAJETS, "etapes": etapes, "trains": trains,
-                     "version": 3}
+                     "version": 3, "telecharge": datetime.now(TZ).isoformat()}
     return etapes, trains
 
 
@@ -337,6 +323,9 @@ def analyser_etape(e, info, jour, maj, alertes):
 
     r = {"libelle": f"{e['heure']} {e['depart']} → {e['arrivee']}", "gare_arrivee": e["arrivee"],
          "retard": 0, "message": ""}
+    if info == "non_suivi":  # mode secours : train pas encore visible dans le temps réel
+        r["etat"] = "non_suivi"
+        return r
     if not info:  # absent des horaires du jour, sans suppression confirmée en temps réel
         r["etat"] = "introuvable"
         return r
@@ -534,7 +523,7 @@ def ligne(r):
         return (f"⚠️ {r['libelle']} : train introuvable dans les horaires du jour, "
                 "vérifie sur SNCF Connect avant de changer tes plans")
     else:
-        return f"❓ {r['libelle']} : absent des données SNCF du jour (non surveillé)"
+        return f"❓ {r['libelle']} : pas encore visible dans les données SNCF (vérifié un peu plus tard)"
     if r["message"] and e != "ok":
         txt += f"\n   ↳ {r['message']}"
     return txt
@@ -615,6 +604,59 @@ def boucle(intervalle_s=120, duree_max_min=170):
         except Exception as e:
             print("Erreur (on continue) :", repr(e))
         _t.sleep(intervalle_s)
+
+
+# ---------- secours : plan construit depuis le temps réel ----------
+def plan_depuis_temps_reel(maj, jour):
+    """Si le fichier d'horaires SNCF du jour est vide, on retrouve ses trains dans le temps réel
+    (trains de l'heure qui vient seulement). Un train pas encore visible est « non suivi », sans alerte."""
+    minuit = datetime.combine(jour, time(0), TZ)
+
+    def hms(ev):
+        if not ev.time:
+            return None
+        prevu = datetime.fromtimestamp(ev.time - (ev.delay if ev.HasField("delay") else 0), TZ)
+        sec = int((prevu - minuit).total_seconds())
+        return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+    def arrets(tu):
+        out = []
+        for i, x in enumerate(tu.stop_time_update):
+            gare = next((g for g, u in UIC.items() if u in x.stop_id), None)
+            if not gare:
+                continue
+            seq = x.stop_sequence if x.HasField("stop_sequence") else i
+            a = hms(x.arrival) if x.HasField("arrival") else None
+            d = hms(x.departure) if x.HasField("departure") else None
+            if a or d:
+                out.append([seq, x.stop_id, gare, a or d, d or a])
+        return out
+
+    trains, plan = {}, {}
+    for trip_id, tu in maj.items():
+        a = arrets(tu)
+        if len({x[2] for x in a}) >= 2:
+            num = trip_id.split("OCESN")[-1][:6] if "OCESN" in trip_id else ""
+            trains[trip_id] = {"numero": num, "arrets": a, "terminus": ""}
+    for nom, trajet in TRAJETS.items():
+        for i, e in enumerate(trajet["etapes"]):
+            trouve = "non_suivi"
+            for trip_id, t in trains.items():
+                if e.get("train") and t["numero"] != e["train"]:
+                    continue
+                a = t["arrets"]
+                io_ = next((k for k, x in enumerate(a) if x[2] == e["depart"]), None)
+                ad = next((x for x in a[io_ + 1:] if x[2] == e["arrivee"]), None) if io_ is not None else None
+                if ad:
+                    ao = a[io_]
+                    trouve = {"trip_id": trip_id, "numero": t["numero"], "depart_stop": ao[1],
+                              "depart_seq": ao[0], "depart": ao[4], "arrivee_stop": ad[1],
+                              "arrivee_seq": ad[0], "arrivee": ad[3], "gare_depart": e["depart"],
+                              "gare_arrivee": e["arrivee"]}
+                    break
+            plan[f"{nom}:{i}"] = trouve
+    print(f"Horaires SNCF du jour vides : mode secours temps réel ({len(trains)} trains visibles)")
+    return plan, trains
 
 
 # ---------- tableau depuis le seul temps réel (si les horaires du jour manquent) ----------
@@ -740,6 +782,8 @@ def main():
 
     plan, trains = obtenir_plan(jour, state)
     maj, alertes = charger_temps_reel()
+    if not trains:
+        plan, trains = plan_depuis_temps_reel(maj, jour)
     print(f"Temps réel : {len(maj)} trains avec mise à jour, {len(alertes)} alertes")
 
     for nom in a_surveiller:
